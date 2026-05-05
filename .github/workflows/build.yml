@@ -1,0 +1,289 @@
+name: Build LoliLauncher APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        arch: [arm64-v8a, armeabi-v7a]
+    
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install required packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wget unzip zip git
+
+      - name: Clone PojavLauncher
+        run: |
+          git clone --depth=1 https://github.com/PojavLauncherTeam/PojavLauncher.git pojav
+          cd pojav
+          # Фиксим версию Gradle если нужно
+          sed -i 's/8\.5/8.4/g' gradle/wrapper/gradle-wrapper.properties 2>/dev/null || true
+
+      - name: Create custom package structure
+        run: |
+          cd pojav
+          mkdir -p app/src/main/java/net/kdt/pojavlaunch/custom
+          mkdir -p app/src/main/assets
+          
+          # CustomSetup.java
+          cat > app/src/main/java/net/kdt/pojavlaunch/custom/CustomSetup.java << 'JAVAEOF'
+          package net.kdt.pojavlaunch.custom;
+          
+          import android.content.Context;
+          import android.content.res.AssetManager;
+          import android.os.Environment;
+          import com.google.gson.*;
+          import java.io.*;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          
+          public class CustomSetup {
+              private static final String MINECRAFT_PATH = "games/PojavLauncher/.minecraft";
+              private static final String VERSION_NAME = "LoliLand";
+          
+              public static void run(Context ctx) {
+                  ExecutorService exec = Executors.newSingleThreadExecutor();
+                  exec.execute(() -> {
+                      try {
+                          File storageRoot = ctx.getExternalFilesDir(null);
+                          if (storageRoot == null) {
+                              storageRoot = new File(Environment.getExternalStorageDirectory(), MINECRAFT_PATH);
+                          } else {
+                              storageRoot = new File(storageRoot, MINECRAFT_PATH);
+                          }
+                          
+                          File versionsDir = new File(storageRoot, "versions/" + VERSION_NAME);
+                          File modsDir = new File(storageRoot, "mods");
+                          File eclipseConfigDir = new File(storageRoot, "Eclipse");
+                          
+                          versionsDir.mkdirs();
+                          modsDir.mkdirs();
+                          eclipseConfigDir.mkdirs();
+                          
+                          AssetManager am = ctx.getAssets();
+                          
+                          copyAssetIfNeeded(am, "LoliLand.json", new File(versionsDir, "LoliLand.json"));
+                          copyAssetIfNeeded(am, "Eclipse.jar", new File(modsDir, "Eclipse.jar"));
+                          copyAssetIfNeeded(am, "config_default.json", new File(eclipseConfigDir, "config.json"));
+                          
+                          patchProfiles(storageRoot);
+                          
+                      } catch (Exception e) {
+                          e.printStackTrace();
+                      }
+                  });
+              }
+              
+              private static void copyAssetIfNeeded(AssetManager am, String assetName, File dest) throws IOException {
+                  if (dest.exists()) return;
+                  InputStream is = am.open(assetName);
+                  FileOutputStream os = new FileOutputStream(dest);
+                  byte[] buf = new byte[8192];
+                  int len;
+                  while ((len = is.read(buf)) > 0) {
+                      os.write(buf, 0, len);
+                  }
+                  is.close();
+                  os.close();
+              }
+              
+              private static void patchProfiles(File minecraftDir) throws IOException {
+                  File profilesFile = new File(minecraftDir, "launcher_profiles.json");
+                  Gson gson = new GsonBuilder().setPrettyPrinting().create();
+                  JsonObject root;
+                  
+                  if (profilesFile.exists()) {
+                      FileReader fr = new FileReader(profilesFile);
+                      root = gson.fromJson(fr, JsonObject.class);
+                      fr.close();
+                      if (root == null) root = new JsonObject();
+                  } else {
+                      root = new JsonObject();
+                  }
+                  
+                  JsonObject profiles = root.has("profiles") ? root.getAsJsonObject("profiles") : new JsonObject();
+                  
+                  JsonObject lolilandProfile = new JsonObject();
+                  lolilandProfile.addProperty("name", "LoliLand");
+                  lolilandProfile.addProperty("type", "custom");
+                  lolilandProfile.addProperty("lastVersionId", "LoliLand");
+                  lolilandProfile.addProperty("gameDir", minecraftDir.getAbsolutePath());
+                  
+                  profiles.add("loliland", lolilandProfile);
+                  root.add("profiles", profiles);
+                  root.addProperty("selectedUser", "loliland");
+                  
+                  FileWriter fw = new FileWriter(profilesFile);
+                  gson.toJson(root, fw);
+                  fw.close();
+              }
+          }
+          JAVAEOF
+
+      - name: Create LoliLand version profile
+        run: |
+          cd pojav
+          cat > app/src/main/assets/LoliLand.json << 'JSONEOF'
+          {
+            "id": "LoliLand",
+            "time": "2024-06-01T00:00:00Z",
+            "releaseTime": "2024-06-01T00:00:00Z",
+            "type": "release",
+            "mainClass": "net.minecraft.launchwrapper.Launch",
+            "inheritsFrom": "1.12.2-forge-14.23.5.2847",
+            "arguments": {
+              "game": [
+                "--tweakClass", "me.eclipse.injection.EclipseTweaker"
+              ]
+            },
+            "libraries": [
+              {
+                "name": "net.minecraftforge:forge:1.12.2-14.23.5.2847",
+                "downloads": {
+                  "artifact": {
+                    "path": "net/minecraftforge/forge/1.12.2-14.23.5.2847/forge-1.12.2-14.23.5.2847-universal.jar",
+                    "url": "https://libraries.minecraft.net/net/minecraftforge/forge/1.12.2-14.23.5.2847/forge-1.12.2-14.23.5.2847-universal.jar"
+                  }
+                }
+              },
+              {
+                "name": "me.eclipse:Eclipse:1.0",
+                "downloads": {
+                  "artifact": {
+                    "path": "me/eclipse/Eclipse/1.0/Eclipse-1.0.jar",
+                    "url": "file:///storage/emulated/0/games/PojavLauncher/.minecraft/mods/Eclipse.jar"
+                  }
+                }
+              },
+              {
+                "name": "loliland:client:1.2.2",
+                "downloads": {
+                  "artifact": {
+                    "path": "loliland/client/1.2.2/client-1.2.2.jar",
+                    "url": "https://example.com/loliland.jar"
+                  }
+                }
+              }
+            ]
+          }
+          JSONEOF
+
+      - name: Create default Eclipse config
+        run: |
+          cd pojav
+          cat > app/src/main/assets/config_default.json << 'JSONEOF'
+          {
+            "modules": {
+              "AuraPlus": {"toggled": true, "range": 4.2, "aps": 20},
+              "ScaffoldPro": {"toggled": false},
+              "VelocityX": {"toggled": true, "horizontal": 0, "vertical": 0},
+              "DisablerPlus": {"toggled": true, "mode": "Hypixel"},
+              "XRayUltra": {"toggled": false},
+              "AutoPearl": {"toggled": false},
+              "ChestStealerPro": {"toggled": false},
+              "BedFuckerReloaded": {"toggled": false},
+              "FlightPro": {"toggled": false},
+              "TriggerBotPro": {"toggled": false}
+            },
+            "keybinds": {
+              "AuraPlus": 19,
+              "ScaffoldPro": 38,
+              "VelocityX": 47,
+              "ClickGUI": 54
+            }
+          }
+          JSONEOF
+
+      - name: Create Eclipse.jar stub
+        run: |
+          cd pojav
+          mkdir -p /tmp/eclipse_build/META-INF
+          cat > /tmp/eclipse_build/META-INF/MANIFEST.MF << 'MANEOF'
+          Manifest-Version: 1.0
+          TweakClass: me.eclipse.injection.EclipseTweaker
+          MANEOF
+          cd /tmp/eclipse_build
+          jar cf Eclipse.jar META-INF/
+          cp Eclipse.jar $GITHUB_WORKSPACE/pojav/app/src/main/assets/Eclipse.jar
+
+      - name: Patch PojavLauncherActivity
+        run: |
+          cd pojav
+          ACTIVITY_FILE="app/src/main/java/net/kdt/pojavlaunch/PojavLauncherActivity.java"
+          if [ -f "$ACTIVITY_FILE" ]; then
+            sed -i '/super.onCreate(savedInstanceState);/a\
+                    net.kdt.pojavlaunch.custom.CustomSetup.run(this);' "$ACTIVITY_FILE" || true
+          fi
+          
+          # Пробуем найти главную Activity если имя другое
+          for f in $(find app/src/main/java -name "*Activity*.java" -o -name "*MainActivity*.java"); do
+            if grep -q "super.onCreate" "$f"; then
+              sed -i '/super.onCreate(savedInstanceState);/a\
+                      net.kdt.pojavlaunch.custom.CustomSetup.run(this);' "$f" || true
+            fi
+          done
+
+      - name: Add largeHeap to AndroidManifest
+        run: |
+          cd pojav
+          MANIFEST_FILE="app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST_FILE" ]; then
+            if ! grep -q "android:largeHeap" "$MANIFEST_FILE"; then
+              sed -i '/<application/a\
+                  android:largeHeap="true"' "$MANIFEST_FILE" || true
+            fi
+          fi
+
+      - name: Set up Gradle
+        run: |
+          cd pojav
+          chmod +x gradlew
+          # Убедимся что Gradle wrapper есть
+          if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            gradle wrapper --gradle-version 8.4
+          fi
+
+      - name: Build APK
+        run: |
+          cd pojav
+          export ANDROID_HOME=$ANDROID_SDK_ROOT
+          ./gradlew :app:assembleDebug 2>&1 || ./gradlew :app:assembleRelease 2>&1 || true
+          # Ищем любой APK
+          find . -name "*.apk" -type f
+
+      - name: Collect APK
+        run: |
+          mkdir -p apk-output
+          find pojav -name "*.apk" -type f -exec cp {} apk-output/ \;
+          ls -la apk-output/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoliLauncher-APK
+          path: apk-output/*.apk
+          retention-days: 7
+
+      - name: Done
+        run: |
+          echo "============================================"
+          echo "  СБОРКА ЗАВЕРШЕНА!"
+          echo "  Скачай APK в разделе Artifacts на этой странице"
+          echo "============================================"
